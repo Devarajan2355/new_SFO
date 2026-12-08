@@ -27,6 +27,8 @@ object Notices {
         val text: String,
         val time: Long,
         val messaging: Boolean
+        val messaging: Boolean,
+        val reply: Notification.Action? = null
     ) {
         val id: String get() = "$key|$title|$text"
     }
@@ -98,6 +100,13 @@ object Notices {
     private fun pick(all: Boolean, messagesOnly: Boolean): List<Note> =
         items.filter { (all || it.id !in seen) && (!messagesOnly || it.messaging) }.reversed()
 
+    /** The newest messaging notification that has a Reply button (from [name] if given). */
+    @Synchronized
+    fun findReplyable(name: String?): Note? =
+        items.asReversed().firstOrNull {
+            it.messaging && it.reply != null && (name == null || ContactBook.score(it.title, name) >= 50)
+        }
+
     @Synchronized
     private fun markRead(list: List<Note>) {
         for (n in list) seen.add(n.id)
@@ -137,7 +146,8 @@ object Notices {
 
         val messaging = cat == Notification.CATEGORY_MESSAGE || sbn.packageName in MESSAGING
 
-        return Note(sbn.key, sbn.packageName, app, title, text, sbn.postTime, messaging)
+        val reply = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }          
+        return Note(sbn.key, sbn.packageName, app, title, text, sbn.postTime, messaging, reply)
     }
 
     fun take(ctx: Context, sbn: StatusBarNotification, announce: Boolean) {

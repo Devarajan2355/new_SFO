@@ -26,7 +26,6 @@ object Notices {
         val title: String,
         val text: String,
         val time: Long,
-        val messaging: Boolean
         val messaging: Boolean,
         val reply: Notification.Action? = null
     ) {

@@ -158,6 +158,10 @@ class BubbleService : Service() {
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_BATTERY_LOW)
         })
+        registerReceiver(powerReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        })
         ui.postDelayed(tick, 45_000L)
     }
     // She looks around when you unlock the phone and when the battery gets low,
@@ -173,6 +177,25 @@ class BubbleService : Service() {
                 }
             }, if (reason == "unlock") 3000L else 500L)
         }
+    }
+    // Charger connected / removed: Autopilot triggers.
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val kind = if (i.action == Intent.ACTION_POWER_CONNECTED) "plug" else "unplug"
+            ui.postDelayed({
+                try {
+                    for (a in Autopilot.fire(this@BubbleService, kind)) runAuto(a)
+                } catch (e: Throwable) {
+                    ErrorLog.add(this@BubbleService, "Autopilot trigger", e)
+                }
+            }, 2500L)
+        }
+    }
+
+    private fun runAuto(a: Autopilot.Action.Run) {
+        if (!runner.understands(a.cmd)) return
+        if (a.text.isNotEmpty()) say(a.text)
+        execute(a.cmd)
     }
     // ---------- Proactive Sanya: speaks first when something matters ----------
     private val tick = object : Runnable {
@@ -209,7 +232,18 @@ class BubbleService : Service() {
                 return
             }
         }
-
+        when (val a = Autopilot.check(this, reason)) {
+            is Autopilot.Action.Offer -> {
+                runner.offer(a.text, a.cmd)
+                awaiting = true
+                return
+            }
+            is Autopilot.Action.Run -> {
+                runAuto(a)
+                return
+            }
+            null -> {}
+        }
         // Everything else is decided by Proactive: it speaks (returned here), writes a
         // notification itself, or waits for a better moment.
         val n = Proactive.check(this, reason, true) ?: return
@@ -743,8 +777,8 @@ class BubbleService : Service() {
         show("“$pick”")
         val cmd = wakeRx.replace(pick, "").trim()
         if (cmd.isNotEmpty()) Proactive.noteReply(this, cmd)    // yes / no / ignored: she learns
-        awaiting = false
-
+            awaiting = false
+        if (cmd.isNotEmpty()) Autopilot.noteReply(this, cmd)
         if (cmd.isEmpty()) {
             awaiting = true
             buzz()
@@ -786,6 +820,7 @@ class BubbleService : Service() {
                 when (val d = CommandRewriter.decide(this, runner, c)) {
 
                     is CommandRewriter.Decision.Run -> {
+                        Autopilot.noteCommand(this, d.command)
                         val n = runner.handle(d.command)
                         // she asked a question: keep listening, no wake word
                         if (runner.wantsReply() || CommandRewriter.wantsReply() || Reminders.wantsReply()) awaiting = true
@@ -837,6 +872,7 @@ class BubbleService : Service() {
         Notices.listener = null
         unwatchCalls()
         try { unregisterReceiver(nudgeReceiver) } catch (e: Throwable) { }
+        try { unregisterReceiver(powerReceiver) } catch (e: Throwable) { }
         Learner.flush(this)
         ui.removeCallbacksAndMessages(null)
         unmuteBeep()

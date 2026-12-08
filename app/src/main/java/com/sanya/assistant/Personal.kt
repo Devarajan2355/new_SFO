@@ -16,11 +16,13 @@ import android.content.Context
  */
 object Personal {
 
-    fun wantsReply(): Boolean = CallLogs.wantsReply() || Lists.wantsReply()
+    fun wantsReply(): Boolean = CallLogs.wantsReply() || Lists.wantsReply() || QuickReply.wantsReply()
 
     fun understands(ctx: Context, raw: String): Boolean =
-        CallLogs.understands(ctx, raw) || Lists.understands(ctx, raw) || Proactive.understands(ctx, raw)
+        CallLogs.understands(ctx, raw) || Lists.understands(ctx, raw) || QuickReply.understands(ctx, raw) ||
+            Proactive.understands(ctx, raw) || Autopilot.understands(ctx, raw)
 
     fun handle(ctx: Context, raw: String): String? =
-        CallLogs.handle(ctx, raw) ?: Lists.handle(ctx, raw) ?: Proactive.handle(ctx, raw)
+        CallLogs.handle(ctx, raw) ?: Lists.handle(ctx, raw) ?: QuickReply.handle(ctx, raw)
+            ?: Proactive.handle(ctx, raw) ?: Autopilot.handle(ctx, raw)
 }

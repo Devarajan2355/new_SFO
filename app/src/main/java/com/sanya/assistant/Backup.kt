@@ -35,7 +35,7 @@ object Backup {
     /** The only files a backup may contain or write. A backup can never touch any other path. */
     val FILES = listOf(
         "brain.txt", "reminders.txt", "money.log", "time.log",
-        "routine.log", "learner.txt", "mind.log","lists.txt"
+                "routine.log", "learner.txt", "mind.log", "lists.txt", "autopilot.txt", "autolog.txt", "autoctx.log"
     )
 
     private val MIND_KEYS = mapOf("total" to 'I', "first" to 'L', "last" to 'L')
@@ -184,6 +184,7 @@ object Backup {
 
         Routines.reload()
         Lists.reload()
+        Autopilot.reload()
         Learner.reload()
         Reminders.reload(ctx)
         SanyaWidget.refresh(ctx)

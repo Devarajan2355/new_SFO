@@ -55,7 +55,12 @@ class GuardService : AccessibilityService() {
     }
 
     private val ui = Handler(Looper.getMainLooper())
-
+    private val worker = android.os.HandlerThread("sanya-guard").also { it.start() }
+    private val bgh = Handler(worker.looper)
+    
+    private inline fun guarded(f: () -> Unit) {
+        try { f() } catch (e: Throwable) { fail("Guard scan", e) }
+    }
     private var curPkg = ""
     private var curSince = 0L
     private var screenOn = true
@@ -168,10 +173,9 @@ class GuardService : AccessibilityService() {
         ErrorLog.add(this, where, e)
     }
 
-    private fun toast(text: String) {
-        try {
-            Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show()
-        } catch (e: Throwable) {
+     private fun toast(text: String) {
+        ui.post {
+            try { Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show() } catch (e: Throwable) { }
         }
     }
 
@@ -205,10 +209,8 @@ class GuardService : AccessibilityService() {
                 switchTo(pkg)
             }
 
-            if (pkg in Guard.SHORTS_APPS && Guard.shortsOn(this)) checkShorts(pkg)
-
-            if (pkg in WordGuard.BROWSERS && Guard.wordsOn(this)) checkBrowser(pkg)
-
+           if (pkg in Guard.SHORTS_APPS && Guard.shortsOn(this)) bgh.post { guarded { checkShorts(pkg) } }
+           if (pkg in WordGuard.BROWSERS && Guard.wordsOn(this)) bgh.post { guarded { checkBrowser(pkg) } }
         } catch (e: Throwable) {
             fail("Guard event", e)
         }
@@ -287,9 +289,8 @@ class GuardService : AccessibilityService() {
 
         enforce(curPkg)
 
-        if (curPkg in Guard.SHORTS_APPS && Guard.shortsOn(this)) checkShorts(curPkg)
-
-        if (curPkg in WordGuard.BROWSERS && Guard.wordsOn(this)) checkBrowser(curPkg)
+        if (curpkg in Guard.SHORTS_APPS && Guard.shortsOn(this)) bgh.post { guarded { checkShorts(pkg) } }
+        if (curpkg in WordGuard.BROWSERS && Guard.wordsOn(this)) bgh.post { guarded { checkBrowser(pkg) } }
     }
 
     // ---------------------------------------------------------------

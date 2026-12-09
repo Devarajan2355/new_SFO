@@ -1,6 +1,5 @@
 package com.sanya.assistant
-import android.os.SystemClock
-import java.util.concurrent.Executors
+
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -19,6 +18,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -33,11 +33,17 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class BubbleService : Service() {
     private val ui = Handler(Looper.getMainLooper())
+
+    // One background thread for everything slow (calendar, call log, files, deciding a command).
+    // Single thread, so work is done in the order it was queued.
     private val bg = Executors.newSingleThreadExecutor()
+
     private lateinit var wm: WindowManager
     private lateinit var bubble: OrbView
     private lateinit var caption: TextView
@@ -91,7 +97,7 @@ class BubbleService : Service() {
     @Volatile private var handsFree = false   // always listening for "Sanya" (long-press the bubble)
     @Volatile private var awaiting = false    // the next sentence is a command, no wake word needed
     private var listening = false   // Google voice is active
-    private var pending = 0         // spoken sentences still queued
+    @Volatile private var pending = 0         // spoken sentences still queued
     private var size = 0
     private var lookColor = IDLE
     private var wakeRx = Regex("sanya")
@@ -101,6 +107,9 @@ class BubbleService : Service() {
         if (!handsFree) ears?.stop()
         look(if (handsFree) HANDS_FREE else IDLE, false)
     }
+
+    // One pending "go back to listening" callback at a time, so they never pile up.
+    private val resumeTask = Runnable { resumeNow() }
 
     companion object {
         const val IDLE = 0xFF6C5CE7.toInt()
@@ -154,8 +163,11 @@ class BubbleService : Service() {
         makeCaption()
         loadEars()
         watchCalls()
-        Reminders.schedule(this)        // make sure the alarm for the next reminder is set
-        Proactive.schedule(this)        // exact wake-ups for the next meeting, routine and brief
+        bg.execute {
+            try { Reminders.schedule(this) } catch (e: Throwable) { ErrorLog.add(this, "Reminders", e) }
+            try { Proactive.schedule(this) } catch (e: Throwable) { ErrorLog.add(this, "Proactive", e) }
+            try { runner.warm() } catch (e: Throwable) { }
+        }
         registerReceiver(nudgeReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_BATTERY_LOW)
@@ -165,24 +177,34 @@ class BubbleService : Service() {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         })
         ui.postDelayed(tick, 45_000L)
+        startStallWatch()
     }
+
+    // Writes to Health check > Last errors whenever the main thread froze for 0.8 s or more,
+    // with the code it was stuck in. Remove this once the slowness is gone.
     private fun startStallWatch() {
         Thread {
             var lastLog = 0L
             while (alive) {
-                val ran = java.util.concurrent.atomic.AtomicBoolean(false)
+                val ran = AtomicBoolean(false)
                 ui.post { ran.set(true) }
-                try { Thread.sleep(800) } catch (e: InterruptedException) { return@Thread }
+                try {
+                    Thread.sleep(800)
+                } catch (e: InterruptedException) {
+                    return@Thread
+                }
                 val now = System.currentTimeMillis()
                 if (!ran.get() && now - lastLog > 10_000L) {
                     lastLog = now
                     val st = Looper.getMainLooper().thread.stackTrace
-                        .take(8).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber }
+                        .take(8)
+                        .joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber }
                     ErrorLog.note(this, "UI stalled", st)
                 }
             }
         }.also { it.isDaemon = true }.start()
     }
+
     // She looks around when you unlock the phone and when the battery gets low,
     // instead of only polling every minute.
     private val nudgeReceiver = object : BroadcastReceiver() {
@@ -202,10 +224,14 @@ class BubbleService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             val kind = if (i.action == Intent.ACTION_POWER_CONNECTED) "plug" else "unplug"
             ui.postDelayed({
-                try {
-                    for (a in Autopilot.fire(this@BubbleService, kind)) runAuto(a)
-                } catch (e: Throwable) {
-                    ErrorLog.add(this@BubbleService, "Autopilot trigger", e)
+                bg.execute {
+                    val actions = try {
+                        Autopilot.fire(this@BubbleService, kind)
+                    } catch (e: Throwable) {
+                        ErrorLog.add(this@BubbleService, "Autopilot trigger", e)
+                        emptyList()
+                    }
+                    ui.post { for (a in actions) runAuto(a) }
                 }
             }, 2500L)
         }
@@ -216,13 +242,20 @@ class BubbleService : Service() {
         if (a.text.isNotEmpty()) say(a.text)
         execute(a.cmd)
     }
+
     // ---------- Proactive Sanya: speaks first when something matters ----------
+    // The slow looking-around runs on the background thread. Only speaking happens on the main thread.
     private val tick = object : Runnable {
         override fun run() {
-            // Backup for the reminder alarm: delivers anything due, then sets the next alarm.
-            try { Reminders.deliver(this@BubbleService) } catch (e: Throwable) { ErrorLog.add(this@BubbleService, "Reminders", e) }
+            bg.execute {
+                // Backup for the reminder alarm: delivers anything due, then sets the next alarm.
+                try { Reminders.deliver(this@BubbleService) } catch (e: Throwable) { ErrorLog.add(this@BubbleService, "Reminders", e) }
+                try { keepWidgetFresh() } catch (e: Throwable) { ErrorLog.add(this@BubbleService, "Widget refresh", e) }
+                try { runner.warm() } catch (e: Throwable) { }
+            }
+            // Keeps the CPU lock from running out while hands-free is on (it has a time limit).
+            if (handsFree && offlineEars()) takeLock()
             try { proactiveCheck() } catch (e: Throwable) { ErrorLog.add(this@BubbleService, "Proactive check", e) }
-            try { keepWidgetFresh() } catch (e: Throwable) { ErrorLog.add(this@BubbleService, "Widget refresh", e) }
             ui.postDelayed(this, 60_000L)
         }
     }
@@ -234,24 +267,52 @@ class BubbleService : Service() {
         if (pm.isInteractive) SanyaWidget.refresh(this)
     }
 
-    private fun proactiveCheck(reason: String = "tick") {
-        // Never interrupt her own talking or listening. The next check tries again.
-        if (pending > 0 || listening || awaiting || runner.wantsReply() ||
+    // Never interrupt her own talking or listening.
+    private fun busyTalking() =
+        pending > 0 || listening || awaiting || runner.wantsReply() ||
             CommandRewriter.wantsReply() || Reminders.wantsReply()
-        ) return
 
-        // A pomodoro cue is something you asked for, so it is spoken even with the screen off
-        // or music playing (you study with the phone down). It also logs finished focus sessions.
-        if (!(inCall() || Calls.ringing)) {
-            val cue = Pomodoro.due(this)
-            if (cue != null) {
-                say(cue)
-                Pomodoro.notify(this, cue)
-                SanyaWidget.refresh(this)
-                return
+    private fun proactiveCheck(reason: String = "tick") {
+        if (busyTalking()) return
+
+        bg.execute {
+            var cue: String? = null
+            var auto: Autopilot.Action? = null
+            var nudge: Proactive.Nudge? = null
+
+            try {
+                // A pomodoro cue is something you asked for, so it is spoken even with the screen off
+                // or music playing. It also logs finished focus sessions.
+                if (!(inCall() || Calls.ringing)) cue = Pomodoro.due(this)
+
+                if (cue == null) {
+                    auto = Autopilot.check(this, reason)
+                    // Everything else is decided by Proactive: it speaks (returned here), writes a
+                    // notification itself, or waits for a better moment.
+                    if (auto == null) nudge = Proactive.check(this, reason, true)
+                }
+            } catch (e: Throwable) {
+                ErrorLog.add(this, "Proactive check", e)
             }
+
+            ui.post { deliverNudge(cue, auto, nudge) }
         }
-        when (val a = Autopilot.check(this, reason)) {
+    }
+
+    // Runs on the main thread: only speaks or starts a listen, never reads files.
+    private fun deliverNudge(cue: String?, a: Autopilot.Action?, n: Proactive.Nudge?) {
+
+        if (cue != null) {
+            say(cue)
+            Pomodoro.notify(this, cue)
+            bg.execute { SanyaWidget.refresh(this) }
+            return
+        }
+
+        // She may have started talking or listening while the check was running.
+        if (busyTalking()) return
+
+        when (a) {
             is Autopilot.Action.Offer -> {
                 runner.offer(a.text, a.cmd)
                 awaiting = true
@@ -263,9 +324,8 @@ class BubbleService : Service() {
             }
             null -> {}
         }
-        // Everything else is decided by Proactive: it speaks (returned here), writes a
-        // notification itself, or waits for a better moment.
-        val n = Proactive.check(this, reason, true) ?: return
+
+        if (n == null) return
 
         when {
             n.run.isNotEmpty() -> execute(n.run)
@@ -276,6 +336,7 @@ class BubbleService : Service() {
             n.text.isNotEmpty() -> say(n.text)
         }
     }
+
     private fun inCall() =
         am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION
 
@@ -381,9 +442,9 @@ class BubbleService : Service() {
             }
             else -> {
                 ui.removeCallbacks(ringTask)
-                if (Calls.ringing){
+                if (Calls.ringing) {
                     Calls.rangEnd(false)
-                    ui.postDelayed({ proactiveCheck()},4000L)  //missed it? offer to call back
+                    ui.postDelayed({ proactiveCheck() }, 4000L)   // missed it? offer to call back
                 }
                 endCallListening()
             }
@@ -498,11 +559,13 @@ class BubbleService : Service() {
         return Regex("^\\s*(?:(?:hey|hi|ok|okay|uh|um|so)\\s+)?(?:" + w.joinToString("|") { Regex.escape(it) } + ")\\b[ ,.]*")
     }
 
+    // The lock has a 10 minute limit and the tick renews it while hands-free is on,
+    // so a crash or a stuck state can never keep the CPU awake for hours.
     private fun takeLock() {
         if (Brain.setting("screen off listening", "on") == "off") return
         val w = wakeLock ?: (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sanya:ears").also { wakeLock = it }
-        if (!w.isHeld) w.acquire()
+        if (!w.isHeld) w.acquire(10 * 60_000L)
     }
 
     private fun releaseLock() { wakeLock?.let { if (it.isHeld) it.release() } }
@@ -638,27 +701,31 @@ class BubbleService : Service() {
         }
     }
 
-    // After she finishes talking, go back to listening if hands-free (or waiting for a command)
+    // After she finishes talking, go back to listening if hands-free (or waiting for a command).
+    // Only one of these is ever waiting: a new call replaces the old one.
     private fun resume() {
         // she asked something (even later, from a step): listen for the answer
         if (runner.wantsReply() || CommandRewriter.wantsReply() || Reminders.wantsReply()) awaiting = true
         if (offlineEars()) {
-            ui.postDelayed({
-                if (pending > 0) return@postDelayed
-                if (handsFree || awaiting) {
-                    ears?.paused = false
-                    ears?.start()
-                    if (awaiting) {
-                        look(LISTENING, true)
-                        ui.removeCallbacks(giveUp); ui.postDelayed(giveUp, 8000)
-                    }
-                } else ears?.stop()
-            }, 450)
+            ui.removeCallbacks(resumeTask)
+            ui.postDelayed(resumeTask, 450)
             return
         }
         if ((handsFree || awaiting) && !listening && pending == 0) {
             ui.postDelayed({ if ((handsFree || awaiting) && !listening && pending == 0) listen() }, 500)
         }
+    }
+
+    private fun resumeNow() {
+        if (pending > 0) return
+        if (handsFree || awaiting) {
+            ears?.paused = false
+            ears?.start()
+            if (awaiting) {
+                look(LISTENING, true)
+                ui.removeCallbacks(giveUp); ui.postDelayed(giveUp, 8000)
+            }
+        } else ears?.stop()
     }
 
     // ---------- Listening ----------
@@ -796,7 +863,7 @@ class BubbleService : Service() {
         show("“$pick”")
         val cmd = wakeRx.replace(pick, "").trim()
         if (cmd.isNotEmpty()) Proactive.noteReply(this, cmd)    // yes / no / ignored: she learns
-            awaiting = false
+        awaiting = false
         if (cmd.isNotEmpty()) Autopilot.noteReply(this, cmd)
         if (cmd.isEmpty()) {
             awaiting = true
@@ -836,36 +903,55 @@ class BubbleService : Service() {
             Regex("stop listening|hands.?free off").containsMatchIn(c) -> setHandsFree(false)
             Regex("hands.?free on|hands.?free mode|start listening").containsMatchIn(c) -> setHandsFree(true)
             else -> {
-                when (val d = CommandRewriter.decide(this, runner, c)) {
-
-                    is CommandRewriter.Decision.Run -> {
-                        Autopilot.noteCommand(this, d.command)
-                        val n = runner.handle(d.command)
-                        // she asked a question: keep listening, no wake word
-                        if (runner.wantsReply() || CommandRewriter.wantsReply() || Reminders.wantsReply()) awaiting = true
-                        wakeRx = wake()
-                        applyHearing()
-                        applyLook()
-                        ui.postDelayed({ resume() }, n * 2500L + 1500L)
+                // Deciding what a sentence means can read the call log, calendar and lists,
+                // so it runs on the background thread. Only the result comes back to the main thread.
+                val t0 = SystemClock.uptimeMillis()
+                bg.execute {
+                    val d = try {
+                        CommandRewriter.decide(this, runner, c)
+                    } catch (e: Throwable) {
+                        ErrorLog.add(this, "Deciding", e)
+                        CommandRewriter.Decision.Run(c)
                     }
-
-                    is CommandRewriter.Decision.Ask -> {
-                        runner.offer(d.question, d.command)     // "Did you mean ...?" then yes / no
-                        awaiting = true
-                        ui.postDelayed({ resume() }, 3000L)
-                    }
-
-                    is CommandRewriter.Decision.Need -> {
-                        awaiting = true                          // "Who should I call?" then the name
-                        say(d.prompt)
-                        ui.postDelayed({ resume() }, 3000L)
-                    }
-
-                    is CommandRewriter.Decision.Say -> {
-                        say(d.text)
-                        ui.postDelayed({ resume() }, 2000L)
+                    ui.post {
+                        applyDecision(d)
+                        val ms = SystemClock.uptimeMillis() - t0
+                        if (ms > 500) ErrorLog.note(this, "Slow command", "$ms ms: $c")
                     }
                 }
+            }
+        }
+    }
+
+    private fun applyDecision(d: CommandRewriter.Decision) {
+        when (d) {
+
+            is CommandRewriter.Decision.Run -> {
+                Autopilot.noteCommand(this, d.command)
+                val n = runner.handle(d.command)
+                // she asked a question: keep listening, no wake word
+                if (runner.wantsReply() || CommandRewriter.wantsReply() || Reminders.wantsReply()) awaiting = true
+                wakeRx = wake()
+                applyHearing()
+                applyLook()
+                ui.postDelayed({ resume() }, n * 2500L + 1500L)
+            }
+
+            is CommandRewriter.Decision.Ask -> {
+                runner.offer(d.question, d.command)     // "Did you mean ...?" then yes / no
+                awaiting = true
+                ui.postDelayed({ resume() }, 3000L)
+            }
+
+            is CommandRewriter.Decision.Need -> {
+                awaiting = true                          // "Who should I call?" then the name
+                say(d.prompt)
+                ui.postDelayed({ resume() }, 3000L)
+            }
+
+            is CommandRewriter.Decision.Say -> {
+                say(d.text)
+                ui.postDelayed({ resume() }, 2000L)
             }
         }
     }
@@ -894,6 +980,7 @@ class BubbleService : Service() {
         try { unregisterReceiver(powerReceiver) } catch (e: Throwable) { }
         Learner.flush(this)
         ui.removeCallbacksAndMessages(null)
+        bg.shutdown()
         unmuteBeep()
         releaseLock()
         if (::bubble.isInitialized) { bubble.animate().cancel(); wm.removeView(bubble) }

@@ -1,5 +1,6 @@
 package com.sanya.assistant
-
+import android.os.SystemClock
+import java.util.concurrent.Executors
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -36,6 +37,7 @@ import kotlin.math.abs
 
 class BubbleService : Service() {
     private val ui = Handler(Looper.getMainLooper())
+    private val bg = Executors.newSingleThreadExecutor()
     private lateinit var wm: WindowManager
     private lateinit var bubble: OrbView
     private lateinit var caption: TextView
@@ -163,6 +165,23 @@ class BubbleService : Service() {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         })
         ui.postDelayed(tick, 45_000L)
+    }
+    private fun startStallWatch() {
+        Thread {
+            var lastLog = 0L
+            while (alive) {
+                val ran = java.util.concurrent.atomic.AtomicBoolean(false)
+                ui.post { ran.set(true) }
+                try { Thread.sleep(800) } catch (e: InterruptedException) { return@Thread }
+                val now = System.currentTimeMillis()
+                if (!ran.get() && now - lastLog > 10_000L) {
+                    lastLog = now
+                    val st = Looper.getMainLooper().thread.stackTrace
+                        .take(8).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber }
+                    ErrorLog.note(this, "UI stalled", st)
+                }
+            }
+        }.also { it.isDaemon = true }.start()
     }
     // She looks around when you unlock the phone and when the battery gets low,
     // instead of only polling every minute.

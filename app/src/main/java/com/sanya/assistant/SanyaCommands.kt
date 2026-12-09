@@ -908,6 +908,9 @@ object CommandParser {
 }
 
 class StepRunner(
+    fun warm() {
+        try { allContacts() } catch (e: Throwable) { }
+}
     private val ctx: Context,
     private val say: (String) -> Unit,
     private val quiet: (String) -> Unit

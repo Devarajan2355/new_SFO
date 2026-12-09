@@ -91,18 +91,16 @@ object Learner {
     }
 
     private fun save(ctx: Context) {
-
-        try {
-            val sb = StringBuilder()
-            for ((k, v) in words) sb.append("w\t").append(k).append('\t').append(v).append('\n')
-            for ((k, v) in pairs) sb.append("p\t").append(k).append('\t').append(v).append('\n')
-            for ((k, v) in cmds) sb.append("c\t").append(k).append('\t').append(v).append('\n')
-            sb.append("r\t-\t").append(repairs).append('\n')
-            file(ctx).writeText(sb.toString())
-        } catch (e: Exception) {
-        }
-
+        val sb = StringBuilder()
+        for ((k, v) in words) sb.append("w\t").append(k).append('\t').append(v).append('\n')
+        for ((k, v) in pairs) sb.append("p\t").append(k).append('\t').append(v).append('\n')
+        for ((k, v) in cmds) sb.append("c\t").append(k).append('\t').append(v).append('\n')
+        sb.append("r\t-\t").append(repairs).append('\n')
+        val text = sb.toString()
         dirty = 0
+        Thread {
+            try { file(ctx).writeText(text) } catch (e: Exception) { }
+        }.start()
     }
 
     private fun prune(m: HashMap<String, Int>, keep: Int) {

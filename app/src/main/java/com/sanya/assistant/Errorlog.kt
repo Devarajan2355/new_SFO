@@ -22,6 +22,7 @@ object ErrorLog {
 
     private const val FILE = "errors.log"
     private const val KEEP = 60
+    private const val TRIM_ABOVE_BYTES = 40_000L
 
     @Volatile private var installed = false
 
@@ -57,9 +58,13 @@ object ErrorLog {
 
             f.appendText(System.currentTimeMillis().toString() + "\t" + oneLine(where) + "\t" + oneLine(message) + "\n")
 
-            val lines = f.readLines()
-            if (lines.size > KEEP + 40) {
-                f.writeText(lines.takeLast(KEEP).joinToString("\n") + "\n")
+            // Only read the whole file back when it has actually grown, so a failure that repeats
+            // many times a minute does not become constant disk work.
+            if (f.length() > TRIM_ABOVE_BYTES) {
+                val lines = f.readLines()
+                if (lines.size > KEEP + 40) {
+                    f.writeText(lines.takeLast(KEEP).joinToString("\n") + "\n")
+                }
             }
         } catch (e: Exception) {
             // Logging must never cause a problem of its own.

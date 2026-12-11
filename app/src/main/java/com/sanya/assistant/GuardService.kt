@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -32,8 +33,11 @@ import android.widget.Toast
  *              blocked word it presses Back (Home if you keep coming back). Nothing it reads is stored.
  *   - Urge:    during urge mode, browsers, YouTube and your limited apps send you Home at once.
  *
- * Cheap on purpose: events from other apps are dropped at once, a Shorts check runs at most every 0.7 s,
- * the slower tab check at most every 2.5 s, and the tick that counts time runs every 15 s.
+ * Cheap on purpose: events from other apps are dropped at once, a Shorts check runs at most every second,
+ * the slower tab check at most every 4 s, and the tick that counts time runs every 15 s.
+ *
+ * The screen scans (Shorts and browser words) run on their own worker thread, so asking another app for
+ * hundreds of screen elements can never make Sanya's own screen or voice wait.
  *
  * Time is counted in milliseconds, so many short events never round to zero.
  */
@@ -55,12 +59,11 @@ class GuardService : AccessibilityService() {
     }
 
     private val ui = Handler(Looper.getMainLooper())
-    private val worker = android.os.HandlerThread("sanya-guard").also { it.start() }
+
+    // The slow scans of other apps' screens run here, one at a time.
+    private val worker = HandlerThread("sanya-guard").also { it.start() }
     private val bgh = Handler(worker.looper)
-    
-    private inline fun guarded(f: () -> Unit) {
-        try { f() } catch (e: Throwable) { fail("Guard scan", e) }
-    }
+
     private var curPkg = ""
     private var curSince = 0L
     private var screenOn = true
@@ -70,10 +73,18 @@ class GuardService : AccessibilityService() {
     private var lastScan = 0L
     private var lastWordScan = 0L
     private var lastDeep = 0L
-    private var lastKick = 0L
+    @Volatile private var lastKick = 0L
     private var lastFail = 0L
     private var lastDebug = ""
     private val hits = ArrayList<Long>()
+
+    private inline fun guarded(f: () -> Unit) {
+        try {
+            f()
+        } catch (e: Throwable) {
+            fail("Guard scan", e)
+        }
+    }
 
     // ---------------------------------------------------------------
     // Lifecycle
@@ -149,6 +160,7 @@ class GuardService : AccessibilityService() {
         GuardLog.note(this, "svcoff")
         GuardCare.checkServiceLater(this)
         ui.removeCallbacksAndMessages(null)
+        bgh.removeCallbacksAndMessages(null)
 
         try {
             if (registered) unregisterReceiver(screenReceiver)
@@ -162,6 +174,8 @@ class GuardService : AccessibilityService() {
         } catch (e: Throwable) {
         }
 
+        worker.quitSafely()
+
         super.onDestroy()
     }
 
@@ -173,9 +187,13 @@ class GuardService : AccessibilityService() {
         ErrorLog.add(this, where, e)
     }
 
-     private fun toast(text: String) {
+    // Safe from any thread.
+    private fun toast(text: String) {
         ui.post {
-            try { Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show() } catch (e: Throwable) { }
+            try {
+                Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show()
+            } catch (e: Throwable) {
+            }
         }
     }
 
@@ -209,8 +227,10 @@ class GuardService : AccessibilityService() {
                 switchTo(pkg)
             }
 
-           if (pkg in Guard.SHORTS_APPS && Guard.shortsOn(this)) bgh.post { guarded { checkShorts(pkg) } }
-           if (pkg in WordGuard.BROWSERS && Guard.wordsOn(this)) bgh.post { guarded { checkBrowser(pkg) } }
+            if (pkg in Guard.SHORTS_APPS && Guard.shortsOn(this)) bgh.post { guarded { checkShorts(pkg) } }
+
+            if (pkg in WordGuard.BROWSERS && Guard.wordsOn(this)) bgh.post { guarded { checkBrowser(pkg) } }
+
         } catch (e: Throwable) {
             fail("Guard event", e)
         }
@@ -289,8 +309,11 @@ class GuardService : AccessibilityService() {
 
         enforce(curPkg)
 
-        if (curpkg in Guard.SHORTS_APPS && Guard.shortsOn(this)) bgh.post { guarded { checkShorts(pkg) } }
-        if (curpkg in WordGuard.BROWSERS && Guard.wordsOn(this)) bgh.post { guarded { checkBrowser(pkg) } }
+        val pkg = curPkg
+
+        if (pkg in Guard.SHORTS_APPS && Guard.shortsOn(this)) bgh.post { guarded { checkShorts(pkg) } }
+
+        if (pkg in WordGuard.BROWSERS && Guard.wordsOn(this)) bgh.post { guarded { checkBrowser(pkg) } }
     }
 
     // ---------------------------------------------------------------
@@ -355,6 +378,7 @@ class GuardService : AccessibilityService() {
 
         return true
     }
+
     // During urge mode the tempting apps send you straight Home. True if it did.
     private fun enforceUrge(pkg: String): Boolean {
 
@@ -375,6 +399,7 @@ class GuardService : AccessibilityService() {
 
         return true
     }
+
     // A scheduled app is closed between its two times. True if it sent you Home.
     private fun enforceSchedule(pkg: String): Boolean {
 
@@ -395,6 +420,7 @@ class GuardService : AccessibilityService() {
 
         return true
     }
+
     private fun enforce(pkg: String) {
 
         if (enforceUrge(pkg)) return
@@ -428,7 +454,7 @@ class GuardService : AccessibilityService() {
     }
 
     // ---------------------------------------------------------------
-    // Shorts
+    // Shorts (runs on the worker thread)
     // ---------------------------------------------------------------
 
     private fun checkShorts(pkg: String) {
@@ -527,7 +553,7 @@ class GuardService : AccessibilityService() {
     }
 
     // ---------------------------------------------------------------
-    // Browsers: address bar, page title and search boxes only
+    // Browsers: address bar, page title and search boxes only (runs on the worker thread)
     // ---------------------------------------------------------------
 
     private fun checkBrowser(pkg: String) {

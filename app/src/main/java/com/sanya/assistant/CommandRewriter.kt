@@ -15,8 +15,11 @@ import android.content.Intent
  *      two people ("call ravi" with Ravi Kumar and Ravi Teja) asks "Which one?" first, and a person
  *      with two numbers asks "Which number?" once. Your choice is remembered (see ContactBook).
  *   5. Otherwise IntentScorer reads it: run it, ask "Did you mean ...?", or ask for the missing piece.
+ *   6. Still nothing: smart mode (LlmPlanner, only if you saved an AI key) turns it into one of her
+ *      commands. A short phrase is confirmed once and then saved as slang, so next time the rules
+ *      understand it offline and the AI is not called.
  *
- * BubbleService calls decide() for every spoken command.
+ * BubbleService calls decide() for every spoken command, on a background thread.
  */
 object CommandRewriter {
 
@@ -24,8 +27,11 @@ object CommandRewriter {
         /** Hand this to StepRunner.handle(). */
         data class Run(val command: String) : Decision()
 
-        /** Say [question]; "yes" runs [command]. */
-        data class Ask(val question: String, val command: String) : Decision()
+        /**
+         * Say [question]; "yes" runs [command]. With a [phrase], a yes also teaches her that phrase
+         * (it becomes a slang rule for [command]).
+         */
+        data class Ask(val question: String, val command: String, val phrase: String = "") : Decision()
 
         /** Say [prompt] and keep listening: the next sentence is the answer. */
         data class Need(val prompt: String) : Decision()
@@ -53,7 +59,7 @@ object CommandRewriter {
     private const val CONTACT_MS = 10 * 60_000L
     private const val APPS_MS = 5 * 60_000L
 
-    private var pending: Pending? = null
+    @Volatile private var pending: Pending? = null
     private var lastContact = ""
     private var lastContactAt = 0L
     private var appCache: List<String> = emptyList()
@@ -97,6 +103,15 @@ object CommandRewriter {
         if (Personal.wantsReply()) return true
         val p = pending ?: return false
         return System.currentTimeMillis() - p.at < PENDING_MS
+    }
+
+    /**
+     * True while she waits for the words of a message ("What should I say to Ravi?"). Those words must be
+     * kept exactly as you said them, so they skip the filler and word-swap cleaning (see Heard).
+     */
+    fun wantsFreeText(): Boolean {
+        val p = pending ?: return false
+        return p.free && System.currentTimeMillis() - p.at < PENDING_MS
     }
 
     // ---------------------------------------------------------------
@@ -180,7 +195,38 @@ object CommandRewriter {
                 Decision.Need(r.prompt)
             }
 
-            IntentScorer.Result.None -> Decision.Run(fixed)
+            // 6. Nothing understood it: smart mode, if you turned it on.
+            IntentScorer.Result.None -> smart(ctx, runner, fixed, depth) ?: Decision.Run(fixed)
+        }
+    }
+
+    /**
+     * Her rules did not understand [spoken]: ask the AI model (blocks on the network, so this only runs
+     * on the background thread). A short phrase without numbers is confirmed once and saved as slang after
+     * your yes. Longer sentences (names, times, amounts) run directly: calls, messages and clears still ask
+     * their usual yes or no.
+     */
+    private fun smart(ctx: Context, runner: StepRunner, spoken: String, depth: Int): Decision? {
+
+        if (depth > 0 || !LlmPlanner.enabled(ctx)) return null
+
+        val plan = LlmPlanner.plan(ctx, spoken) { runner.understands(it) } ?: return null
+
+        return when (plan) {
+
+            is LlmPlanner.Plan.Say -> Decision.Say(plan.text)
+
+            is LlmPlanner.Plan.Command -> {
+                val clean = Brain.clean(spoken)
+                val words = clean.split(" ").filter { it.isNotEmpty() }.size
+                val learnable = words in 1..5 && clean.none { it.isDigit() }
+
+                if (learnable) {
+                    Decision.Ask("Did you mean ${plan.command}?", plan.command, spoken)
+                } else {
+                    Decision.Run(plan.command)
+                }
+            }
         }
     }
 

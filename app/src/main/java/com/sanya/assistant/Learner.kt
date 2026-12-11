@@ -30,6 +30,7 @@ import kotlin.math.ln
  * and uses that to repair the times the offline ears get it wrong.
  *
  * Storage: files/learner.txt (private). Erase it with: "forget how i speak".
+ * The file is written on a background thread, so saving never stalls the screen.
  */
 object Learner {
 
@@ -90,16 +91,30 @@ object Learner {
         totalWords = t
     }
 
+    // The text is built while the caller holds the lock; only the slow file write runs in the background.
     private fun save(ctx: Context) {
+
         val sb = StringBuilder()
         for ((k, v) in words) sb.append("w\t").append(k).append('\t').append(v).append('\n')
         for ((k, v) in pairs) sb.append("p\t").append(k).append('\t').append(v).append('\n')
         for ((k, v) in cmds) sb.append("c\t").append(k).append('\t').append(v).append('\n')
         sb.append("r\t-\t").append(repairs).append('\n')
+
         val text = sb.toString()
+        val target = file(ctx)
+
         dirty = 0
+
         Thread {
-            try { file(ctx).writeText(text) } catch (e: Exception) { }
+            try {
+                val tmp = File(target.parentFile, target.name + ".tmp")
+                tmp.writeText(text)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(text)
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+            }
         }.start()
     }
 
@@ -121,12 +136,13 @@ object Learner {
         recount()
         save(ctx)
     }
-   @Synchronized
-   fun reload() {
-       words.clear(); pairs.clear(); cmds.clear(); keys.clear()
-       totalWords = 0; repairs = 0; dirty = 0
-       loaded = false
-   }
+
+    @Synchronized
+    fun reload() {
+        words.clear(); pairs.clear(); cmds.clear(); keys.clear()
+        totalWords = 0; repairs = 0; dirty = 0
+        loaded = false
+    }
 
     /** Write everything to disk now (called when the service stops). */
     @Synchronized

@@ -60,6 +60,11 @@ object Autopilot {
     private val triggers = ArrayList<AutoRules.Trigger>()
     private var loaded = false
 
+    // The parsed context log is kept until the file really changes, instead of being read and
+    // parsed (up to 700 lines) on every check.
+    private var evCache: List<AutoRules.Event> = emptyList()
+    private var evStamp = -1L
+
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private fun file(ctx: Context, name: String) = File(ctx.filesDir, name)
@@ -72,12 +77,27 @@ object Autopilot {
             emptyList()
         }
 
+    private fun loadEvents(ctx: Context): List<AutoRules.Event> {
+
+        val f = file(ctx, CTX)
+        val stamp = if (f.exists()) f.lastModified() * 31 + f.length() else 0L
+
+        if (stamp != evStamp) {
+            evCache = AutoRules.parseEvents(lines(ctx, CTX))
+            evStamp = stamp
+        }
+
+        return evCache
+    }
+
     /** After a restore: read the files again next time. */
     @Synchronized
     fun reload() {
         ledger.clear()
         triggers.clear()
         loaded = false
+        evCache = emptyList()
+        evStamp = -1L
     }
 
     private fun load(ctx: Context) {
@@ -162,8 +182,11 @@ object Autopilot {
 
             f.appendText(AutoRules.encodeEvent(e) + "\n")
 
-            val all = f.readLines()
-            if (all.size > KEEP_CTX + 100) f.writeText(all.takeLast(KEEP_CTX).joinToString("\n") + "\n")
+            // Only look at the whole file once it has grown past what is kept.
+            if (f.length() > 40_000L) {
+                val all = f.readLines()
+                if (all.size > KEEP_CTX + 100) f.writeText(all.takeLast(KEEP_CTX).joinToString("\n") + "\n")
+            }
 
         } catch (e: Throwable) {
             ErrorLog.add(ctx, "Autopilot log", e)
@@ -254,7 +277,7 @@ object Autopilot {
 
         load(ctx)
 
-        val events = AutoRules.parseEvents(lines(ctx, CTX))
+        val events = loadEvents(ctx)
         val c = AutoRules.best(events, now, ZoneId.systemDefault(), current(ctx)) ?: return null
 
         val done = doneToday(pr.getString("done", "") ?: "", today)

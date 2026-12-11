@@ -80,6 +80,7 @@ class MainActivity : Activity() {
             addView(dl)
             addView(wide("Choose voice: US / Indian English") { switchVoice() })
             addView(wide("Hearing: offline / Google (better for Indian names)") { switchHearing() })
+            addView(wide("Smart mode (AI key)") { smartKey() })
             addView(wide("Health check (what is wrong, and how to fix it)") { openScreen(HealthActivity::class.java, "HealthActivity") })
             addView(wide("My routines (chart and checklist)") { openScreen(RoutineActivity::class.java, "RoutineActivity") })
             addView(wide("My reminders (list, add, delete)") { openScreen(RemindersActivity::class.java, "RemindersActivity") })
@@ -106,10 +107,11 @@ class MainActivity : Activity() {
             .ifEmpty { "none" }
         val google = Brain.setting("hearing", "offline") == "google"
         val ears = if (google) " Hearing: Google (online or offline pack)." else ""
+        val smart = if (LlmPlanner.enabled(this)) " Smart mode: on." else ""
         status.text = if (ok) {
-            "Voice: ${ModelStore.label(url)} (ready). Downloaded: $have. Tap Start Sanya.$ears"
+            "Voice: ${ModelStore.label(url)} (ready). Downloaded: $have. Tap Start Sanya.$ears$smart"
         } else {
-            "Voice: ${ModelStore.label(url)} is not downloaded yet (one time, needs internet). Downloaded: $have.$ears"
+            "Voice: ${ModelStore.label(url)} is not downloaded yet (one time, needs internet). Downloaded: $have.$ears$smart"
         }
         dl.text = "Download ${ModelStore.label(url)} voice (about 40 MB)"
         dl.visibility = if (ok) View.GONE else View.VISIBLE
@@ -157,6 +159,38 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             toast("Can't open $name. It is missing from AndroidManifest.xml. Add it and rebuild.")
         }
+    }
+
+    // ---------------------------------------------------------------
+    // Smart mode: an AI service helps when her own rules do not understand you
+    // ---------------------------------------------------------------
+
+    private fun smartKey() {
+
+        val box = EditText(this).apply {
+            hint = if (LlmPlanner.hasKey(this@MainActivity)) {
+                "A key is saved. Paste a new one, or leave empty to turn off"
+            } else {
+                "Paste your API key"
+            }
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Smart mode")
+            .setMessage(
+                "When my own rules don't understand you, an AI service helps. " +
+                    "Only the sentence you said is sent, never your contacts or files. " +
+                    "Leave empty to turn it off."
+            )
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                LlmPlanner.setKey(this, box.text.toString())
+                toast(if (LlmPlanner.hasKey(this)) "Smart mode on" else "Smart mode off")
+                refreshModel()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun download() {

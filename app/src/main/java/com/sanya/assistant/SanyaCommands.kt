@@ -19,7 +19,7 @@ import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
-import android.provider.ContactsContract   
+import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.MediaStore
 import android.provider.Settings
@@ -246,7 +246,8 @@ object CommandParser {
         return digits(s)
             .replace(RX_SPACES, " ")
             .trim()
-    }    
+    }
+
     fun parse(sentence: String): List<Step> {
         val s = normalize(sentence)
 
@@ -293,6 +294,7 @@ object CommandParser {
         } else {
             n
         }
+
     // Adds up every "number unit" in the sentence, so "1 hour 30 minutes" is 5400 s, not 3600 s.
     private fun timerSeconds(p: String): Int? {
 
@@ -908,9 +910,6 @@ object CommandParser {
 }
 
 class StepRunner(
-    fun warm() {
-        try { allContacts() } catch (e: Throwable) { }
-}
     private val ctx: Context,
     private val say: (String) -> Unit,
     private val quiet: (String) -> Unit
@@ -974,6 +973,17 @@ class StepRunner(
 
     init {
         Brain.setup(ctx)
+    }
+
+    /**
+     * Loads things that are slow the first time (your contacts) so a call command never has to wait for
+     * them. BubbleService calls this from its background thread every minute.
+     */
+    fun warm() {
+        try {
+            allContacts()
+        } catch (e: Throwable) {
+        }
     }
 
     // Learned slang first, then normal parsing.
@@ -1255,7 +1265,7 @@ class StepRunner(
     private fun perform(command: String): Int {
 
         val cmd = Mind.resolveRelations(command)
-        val personal =Personal.handle(ctx,cmd)
+        val personal = Personal.handle(ctx, cmd)
         if (personal != null) {
             say(personal)
             return 1
@@ -1328,6 +1338,16 @@ class StepRunner(
     fun offer(text: String, cmd: String) {
         clearPending()
         confirmCmd = cmd
+        pendingAt = System.currentTimeMillis()
+        say(text)
+    }
+
+    // Like offer(), but a "yes" also saves [phrase] as a slang rule for [cmd], so she understands
+    // that phrase offline next time (used by smart mode).
+    fun offerLearn(text: String, cmd: String, phrase: String) {
+        clearPending()
+        confirmCmd = cmd
+        confirmPhrase = Brain.clean(phrase)
         pendingAt = System.currentTimeMillis()
         say(text)
     }
@@ -1635,6 +1655,7 @@ class StepRunner(
 
         return 1
     }
+
     private fun guardCommand(c: GuardParse.Cmd): Int {
 
         if (c is GuardParse.Cmd.Show) {
@@ -1657,6 +1678,7 @@ class StepRunner(
 
         return 1
     }
+
     private fun studyCommand(c: Study.Cmd): Int {
 
         when (c) {
@@ -2007,8 +2029,9 @@ class StepRunner(
 
                 // 4. WebSearch dynamically resolves people, offices,
                 // organizations, places, and other knowledge entities.
+                // If the web finds nothing and smart mode is on, the AI model answers instead.
                 val answer =
-                    WebSearch.answer(question)
+                    WebSearch.answer(question) ?: LlmPlanner.ask(ctx, question)
 
                 if (answer.isNullOrBlank()) {
                     safeSay("I couldn't find a reliable answer right now.")
@@ -2761,9 +2784,6 @@ class StepRunner(
                         Context.BATTERY_SERVICE
                     ) as BatteryManager
 
-                val todo =
-                    Brain.items("todo")
-
                 val tail = Lists.briefLine(ctx)
                 val dates = Mind.upcomingLine()
                 val routineLine = Routines.briefLine(ctx)
@@ -3088,11 +3108,13 @@ class StepRunner(
         }
     }
 
+    // Kept for 10 minutes. BubbleService's minute tick calls warm(), so a spoken call never has to wait
+    // for the contacts to load.
     private fun allContactsRaw(): List<Contact> {
 
         val now = System.currentTimeMillis()
 
-        if (contactCache.isNotEmpty() && now - contactCacheAt < 60_000L) {
+        if (contactCache.isNotEmpty() && now - contactCacheAt < 10 * 60_000L) {
             return contactCache
         }
 
@@ -3123,6 +3145,7 @@ class StepRunner(
 
         return out
     }
+
     // Best contact for what was heard, or null. No side effects.
     private fun matchContact(
         spoken: String
@@ -3333,7 +3356,7 @@ class StepRunner(
         }
     }
 
-        private var torchId: String? = null
+    private var torchId: String? = null
 
     // The back camera that has a flash; any camera with a flash if there is no back one.
     private fun torchCamera(cm: CameraManager): String? {
@@ -3452,7 +3475,7 @@ class StepRunner(
             "Opening ${s.what} settings"
         )
     }
-       
+
 /**
  * Small local knowledge cache for general questions.
  *
@@ -3785,7 +3808,7 @@ object WebSearch {
      * 1. Wikidata for current office holders and structured facts.
      * 2. Wikipedia for entity descriptions and historical questions.
      * 3. DuckDuckGo Instant Answer.
-     * 4. DuckDuckGo HTML search as the last fallback.
+     * 4. DuckDuckGo HTML search as the last fallback (stable questions only).
      *
      * No person, president, prime minister, CEO, or other office holder
      * is hard-coded in this file.
@@ -3803,6 +3826,8 @@ object WebSearch {
         // current office-holder questions must use structured data first.
         // This prevents noisy search snippets such as "Name of the ..." from
         // being spoken as though they were the actual answer.
+        // Scraped HTML snippets are NOT used for these questions: a wrong
+        // answer said confidently is worse than "I couldn't find one".
         if (IntentEngine.isTimeSensitiveQuestion(normalized)) {
 
             currentOfficeHolder(normalized)?.let {
@@ -3814,10 +3839,6 @@ object WebSearch {
             }
 
             duckDuckGoInstant(normalized)?.let {
-                return it
-            }
-
-            duckDuckGoHtml(normalized)?.let {
                 return it
             }
 
@@ -4484,6 +4505,7 @@ object WebSearch {
         return results
     }
 }
+
 // Encrypts secrets with a key that never leaves the phone's Keystore.
 object Vault {
 

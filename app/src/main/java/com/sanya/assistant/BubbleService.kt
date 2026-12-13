@@ -874,7 +874,11 @@ class BubbleService : Service() {
         }
     }
 
-    private fun execute(c: String) {
+    private fun execute(raw: String) {
+
+        // Your fillers (da, bro), your word swaps and Tanglish word order are cleaned first, so every
+        // feature sees them. A message body she is waiting for is kept exactly as you said it.
+        val c = if (CommandRewriter.wantsFreeText()) raw else Heard.clean(raw)
 
         // Reminders first: "remind me tomorrow at 9 to pay rent", "snooze", "cancel my reminder ...",
         // and the answer to "When should I remind you?".
@@ -906,6 +910,8 @@ class BubbleService : Service() {
                 // Deciding what a sentence means can read the call log, calendar and lists,
                 // so it runs on the background thread. Only the result comes back to the main thread.
                 val t0 = SystemClock.uptimeMillis()
+                val think = Runnable { show("Thinking…", 4000L) }
+                ui.postDelayed(think, 1200L)
                 bg.execute {
                     val d = try {
                         CommandRewriter.decide(this, runner, c)
@@ -914,6 +920,7 @@ class BubbleService : Service() {
                         CommandRewriter.Decision.Run(c)
                     }
                     ui.post {
+                        ui.removeCallbacks(think)
                         applyDecision(d)
                         val ms = SystemClock.uptimeMillis() - t0
                         if (ms > 500) ErrorLog.note(this, "Slow command", "$ms ms: $c")
@@ -938,7 +945,9 @@ class BubbleService : Service() {
             }
 
             is CommandRewriter.Decision.Ask -> {
-                runner.offer(d.question, d.command)     // "Did you mean ...?" then yes / no
+                // "Did you mean ...?" then yes / no. With a phrase, a yes also teaches her that phrase.
+                if (d.phrase.isNotEmpty()) runner.offerLearn(d.question, d.command, d.phrase)
+                else runner.offer(d.question, d.command)
                 awaiting = true
                 ui.postDelayed({ resume() }, 3000L)
             }

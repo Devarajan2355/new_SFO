@@ -92,7 +92,7 @@ object Learner {
     }
 
     // The text is built while the caller holds the lock; only the slow file write runs in the background.
-    private fun save(ctx: Context) {
+    private fun save(ctx: Context, wait: Boolean = false) {
 
         val sb = StringBuilder()
         for ((k, v) in words) sb.append("w\t").append(k).append('\t').append(v).append('\n')
@@ -105,7 +105,7 @@ object Learner {
 
         dirty = 0
 
-        Thread {
+        val writer = Thread {
             try {
                 val tmp = File(target.parentFile, target.name + ".tmp")
                 tmp.writeText(text)
@@ -115,7 +115,17 @@ object Learner {
                 }
             } catch (e: Exception) {
             }
-        }.start()
+        }
+
+        writer.start()
+
+        // A backup reads the file right afterwards, so flush() waits for the write to finish.
+        if (wait) {
+            try {
+                writer.join(3000L)
+            } catch (e: InterruptedException) {
+            }
+        }
     }
 
     private fun prune(m: HashMap<String, Int>, keep: Int) {
@@ -148,7 +158,7 @@ object Learner {
     @Synchronized
     fun flush(ctx: Context) {
         if (!loaded || dirty == 0) return
-        save(ctx)
+        save(ctx, true)
     }
 
     // ---------------------------------------------------------------

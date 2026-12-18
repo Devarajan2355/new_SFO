@@ -177,7 +177,7 @@ class BubbleService : Service() {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         })
         ui.postDelayed(tick, 45_000L)
-        startStallWatch()
+        if (Brain.setting("stall watch", "off") == "on") startStallWatch()
     }
 
     // Writes to Health check > Last errors whenever the main thread froze for 0.8 s or more,
@@ -255,7 +255,10 @@ class BubbleService : Service() {
             }
             // Keeps the CPU lock from running out while hands-free is on (it has a time limit).
             if (handsFree && offlineEars()) takeLock()
-            try { proactiveCheck() } catch (e: Throwable) { ErrorLog.add(this@BubbleService, "Proactive check", e) }
+            val on = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
+            if (on) {
+                try { proactiveCheck() } catch (e: Throwable) { ErrorLog.add(this@BubbleService, "Proactive check", e) }
+            }
             ui.postDelayed(this, 60_000L)
         }
     }

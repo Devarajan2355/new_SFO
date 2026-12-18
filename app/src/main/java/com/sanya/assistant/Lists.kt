@@ -721,7 +721,70 @@ object Lists {
         val shown = list.take(3).map { it.text }
         return if (list.size > 3) shown + "${list.size - 3} more" else shown
     }
-
+    // ---------------------------------------------------------------
+    // For the Lists screen (ListsActivity)
+    // ---------------------------------------------------------------
+    
+    @Synchronized
+    fun snapshot(ctx: Context): List<Entry> {
+        begin(ctx)
+        return items.toList()
+    }
+    
+    @Synchronized
+    fun listKeys(ctx: Context): List<String> {
+    
+        begin(ctx)
+    
+        val keys = ArrayList<String>()
+    
+        for (n in names) if (n !in keys) keys.add(n)
+        for (e in items) if (e.list !in keys) keys.add(e.list)
+    
+        if (ListParse.DEFAULT !in keys) keys.add(0, ListParse.DEFAULT)
+    
+        return keys
+    }
+    
+    @Synchronized
+    fun setDoneById(ctx: Context, id: Long, value: Boolean) {
+        begin(ctx)
+        val e = items.firstOrNull { it.id == id } ?: return
+        mark(e, value)
+        persist(ctx)
+    }
+    
+    @Synchronized
+    fun deleteById(ctx: Context, id: Long) {
+        begin(ctx)
+        if (items.removeAll { it.id == id }) persist(ctx)
+    }
+    
+    @Synchronized
+    fun addByHand(ctx: Context, key: String, text: String, due: LocalDate?) {
+    
+        begin(ctx)
+    
+        val t = clip(text)
+        if (t.isEmpty()) return
+    
+        ensureName(key)
+        addItem(key, t, due)
+        persist(ctx)
+    }
+    
+    @Synchronized
+    fun createByHand(ctx: Context, key: String) {
+        begin(ctx)
+        ensureName(key)
+        persist(ctx)
+    }
+    
+    @Synchronized
+    fun clearDoneByHand(ctx: Context, key: String): String {
+        begin(ctx)
+        return doClearDone(ctx, key)
+    }
     /** One or two sentences for the morning brief and "what's my day", or "" if nothing is open. */
     @Synchronized
     fun briefLine(ctx: Context, today: LocalDate = LocalDate.now()): String {

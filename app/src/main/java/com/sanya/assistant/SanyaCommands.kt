@@ -3798,6 +3798,7 @@ object KnowledgeStore {
  * with a lightweight HTML-search fallback when no Instant Answer exists.
  */
 object WebSearch {
+    @Volatile private var deadline = 0L
 
     private const val TIMEOUT_MS = 8000
     private const val WIKIDATA_ENDPOINT = "https://query.wikidata.org/sparql"

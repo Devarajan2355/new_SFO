@@ -71,25 +71,35 @@ object Study {
     // The log
     // ---------------------------------------------------------------
 
+    private var cacheStamp = -1L
+    private var cache: List<Session> = emptyList()
+    
     @Synchronized
     fun all(ctx: Context): List<Session> {
-
+    
+        val f = file(ctx)
+        val stamp = if (f.exists()) f.lastModified() * 31 + f.length() else 0L
+    
+        if (stamp == cacheStamp) return cache
+    
         val out = ArrayList<Session>()
-
+    
         try {
-            val f = file(ctx)
-            if (!f.exists()) return out
-
-            for (line in f.readLines()) {
-                val p = line.split("\t")
-                if (p.size < 4) continue
-                val start = p[0].toLongOrNull() ?: continue
-                val minutes = p[1].toIntOrNull() ?: continue
-                out.add(Session(start, minutes, p[2], p[3], line))
+            if (f.exists()) {
+                for (line in f.readLines()) {
+                    val p = line.split("\t")
+                    if (p.size < 4) continue
+                    val start = p[0].toLongOrNull() ?: continue
+                    val minutes = p[1].toIntOrNull() ?: continue
+                    out.add(Session(start, minutes, p[2], p[3], line))
+                }
             }
         } catch (e: Exception) {
         }
-
+    
+        cache = out
+        cacheStamp = stamp
+    
         return out
     }
 

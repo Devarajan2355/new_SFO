@@ -83,6 +83,7 @@ class MainActivity : Activity() {
             addView(wide("Smart mode (AI key)") { smartKey() })
             addView(wide("Health check (what is wrong, and how to fix it)") { openScreen(HealthActivity::class.java, "HealthActivity") })
             addView(wide("My routines (chart and checklist)") { openScreen(RoutineActivity::class.java, "RoutineActivity") })
+            addView(wide("My lists (shopping, tasks)") { openScreen(ListsActivity::class.java, "ListsActivity") })
             addView(wide("My reminders (list, add, delete)") { openScreen(RemindersActivity::class.java, "RemindersActivity") })
             addView(wide("My money (spent, earned, budget)") { openScreen(MoneyActivity::class.java, "MoneyActivity") })
             addView(wide("Study time (timer and log)") { openScreen(TimeActivity::class.java, "TimeActivity") })

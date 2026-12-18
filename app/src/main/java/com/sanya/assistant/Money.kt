@@ -99,28 +99,37 @@ object Money {
 
     private fun file(ctx: Context) = File(ctx.filesDir, "money.log")
 
+    private var cacheStamp = -1L
+    private var cache: List<Entry> = emptyList()
+    
     @Synchronized
     fun all(ctx: Context): List<Entry> {
-
+    
+        val f = file(ctx)
+        val stamp = if (f.exists()) f.lastModified() * 31 + f.length() else 0L
+    
+        if (stamp == cacheStamp) return cache
+    
         val out = ArrayList<Entry>()
-
+    
         try {
-            val f = file(ctx)
-            if (!f.exists()) return out
-
-            for (line in f.readLines()) {
-                val p = line.split("\t")
-                if (p.size < 5) continue
-                val t = p[0].toLongOrNull() ?: continue
-                val paise = p[2].toLongOrNull() ?: continue
-                out.add(Entry(t, p[1] == "S", paise, p[3], p[4], line))
+            if (f.exists()) {
+                for (line in f.readLines()) {
+                    val p = line.split("\t")
+                    if (p.size < 5) continue
+                    val t = p[0].toLongOrNull() ?: continue
+                    val paise = p[2].toLongOrNull() ?: continue
+                    out.add(Entry(t, p[1] == "S", paise, p[3], p[4], line))
+                }
             }
         } catch (e: Exception) {
         }
-
+    
+        cache = out
+        cacheStamp = stamp
+    
         return out
     }
-
     fun entries(ctx: Context, from: LocalDate, to: LocalDate): List<Entry> =
         all(ctx).filter { !it.date.isBefore(from) && !it.date.isAfter(to) }.sortedBy { it.time }
 
